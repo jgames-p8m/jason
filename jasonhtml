@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mini Voxel Game</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0b0f14; overflow: hidden; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+    #overlay { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(1200px 700px at 50% 35%, rgba(255,255,255,0.06), rgba(0,0,0,0.9)); color: #e8f0ff; z-index: 10; }
+    #overlay.hidden { display: none; }
+    .panel { width: min(760px, 92vw); padding: 24px; border-radius: 18px; background: rgba(15, 22, 33, 0.9); box-shadow: 0 10px 40px rgba(0,0,0,0.5), inset 0 0 0 1px rgba(255,255,255,0.08); }
+    h1 { margin: 0 0 10px; font-weight: 800; letter-spacing: 0.3px; font-size: clamp(22px, 4vw, 34px); }
+    p { margin: 6px 0; line-height: 1.45; color: #c9d7ff; }
+    code { background: rgba(255,255,255,0.06); padding: 2px 6px; border-radius: 6px; }
+    .kbd { display: inline-block; padding: 2px 8px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06); font-weight: 700; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 12px; }
+    #hud { position: fixed; left: 10px; bottom: 10px; background: rgba(0,0,0,0.45); color:#e8f0ff; padding: 10px 12px; border-radius: 12px; font-size: 13px; line-height: 1.35; user-select: none; pointer-events: none; }
+    #crosshair { position: fixed; left: 50%; top: 50%; width: 18px; height: 18px; transform: translate(-50%, -50%); pointer-events: none; opacity: 0.8; }
+    #crosshair::before, #crosshair::after { content: ""; position: absolute; background: #e8f0ff; }
+    #crosshair::before { left: 50%; top: 0; width: 2px; height: 100%; transform: translateX(-50%); }
+    #crosshair::after { top: 50%; left: 0; height: 2px; width: 100%; transform: translateY(-50%); }
+    #hotbar { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; gap: 8px; }
+    .slot { width: 40px; height: 40px; border-radius: 8px; border: 2px solid rgba(255,255,255,0.25); background: rgba(255,255,255,0.06); display: grid; place-items: center; color:#fff; font-weight: 700; font-size: 12px; }
+    .slot.active { border-color: #82f7ff; box-shadow: 0 0 0 3px rgba(130,247,255,0.3); }
+    .color-swatch { width: 20px; height: 20px; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.35); }
+  </style>
+</head>
+<body>
+  <div id="overlay">
+    <div class="panel">
+      <h1>Mini Voxel Game</h1>
+      <p>Click <strong>Start</strong> to lock your mouse and explore a tiny Minecraft‑style world. Build and mine blocks, run around, and jump!</p>
+      <div class="grid">
+        <p><span class="kbd">WASD</span> move • <span class="kbd">Space</span> jump • <span class="kbd">Shift</span> sprint</p>
+        <p><span class="kbd">Left‑click</span> place block • <span class="kbd">Right‑click</span> remove block</p>
+        <p><span class="kbd">1‑4</span> select block color • <span class="kbd">R</span> reset position</p>
+        <p><span class="kbd">Esc</span> unlock cursor</p>
+      </div>
+      <p style="opacity:.8;margin-top:8px">Tip: build near the crosshair. The world below you is solid ground; there is no fall damage.</p>
+      <p style="margin-top:14px"><button id="startBtn" class="kbd" style="cursor:pointer;padding:10px 16px">Start</button></p>
+    </div>
+  </div>
+
+  <div id="crosshair"></div>
+  <div id="hud">FPS: <span id="fps">0</span> | Blocks: <span id="blockCount">0</span></div>
+  <div id="hotbar"></div>
+
+  <script type="module">
+    import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
+    import { PointerLockControls } from 'https://unpkg.com/three@0.160.0/examples/jsm/controls/PointerLockControls.js';
+
+    // ====== Basic Setup ======
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b0f14);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.shadowMap.enabled = true;
+    document.body.appendChild(renderer.domElement);
+
+    const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 1000);
+    camera.position.set(8, 12, 8);
+
+    const controls = new PointerLockControls(camera, renderer.domElement);
+
+    // Lights
+    const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+    sun.position.set(60, 100, 40);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    scene.add(sun);
+    scene.add(new THREE.AmbientLight(0x9fb3ff, 0.35));
+
+    // ====== World Generation (small heightmap) ======
+    const BLOCK = 1; // block size in units
+    const WORLD_SIZE = 32; // x & z
+    const MAX_HEIGHT = 6;
+
+    const boxGeo = new THREE.BoxGeometry(BLOCK, BLOCK, BLOCK);
+    const terrainMat = new THREE.MeshStandardMaterial({ color: 0x5aa76e, roughness: 0.9, metalness: 0.0 });
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0x7a7a7a, roughness: 1.0 });
+
+    const terrainCount = WORLD_SIZE * WORLD_SIZE * MAX_HEIGHT;
+    const terrain = new THREE.InstancedMesh(boxGeo, terrainMat, terrainCount);
+    terrain.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    terrain.castShadow = true; terrain.receiveShadow = true;
+
+    const hidden = new Array(terrainCount).fill(true); // true = unused/hidden
+
+    function heightAt(x, z) {
+      // Smooth fake height function (no external noise lib)
+      const nx = x / WORLD_SIZE, nz = z / WORLD_SIZE;
+      const h = (Math.sin(nx * Math.PI * 2) + Math.cos(nz * Math.PI * 2) + Math.sin((nx+nz) * Math.PI)) * 0.5 + 2.5;
+      return Math.max(1, Math.min(MAX_HEIGHT, Math.floor(h)));
+    }
+
+    const dummy = new THREE.Object3D();
+    const indexFrom = (x, y, z) => x + WORLD_SIZE * (z + WORLD_SIZE * y);
+
+    let terrainInstances = 0;
+    for (let x = 0; x < WORLD_SIZE; x++) {
+      for (let z = 0; z < WORLD_SIZE; z++) {
+        const h = heightAt(x, z);
+        for (let y = 0; y < h; y++) {
+          const i = indexFrom(x, y, z);
+          dummy.position.set((x - WORLD_SIZE/2) * BLOCK, y * BLOCK, (z - WORLD_SIZE/2) * BLOCK);
+          dummy.updateMatrix();
+          terrain.setMatrixAt(i, dummy.matrix);
+          hidden[i] = false;
+          terrainInstances++;
+        }
+      }
+    }
+    terrain.instanceMatrix.needsUpdate = true;
+    scene.add(terrain);
+
+    // Stone layer as separate instanced mesh (for variety)
+    const stone = new THREE.InstancedMesh(boxGeo, stoneMat, terrainCount);
+    stone.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    let stoneInstances = 0;
+    for (let x = 0; x < WORLD_SIZE; x++) {
+      for (let z = 0; z < WORLD_SIZE; z++) {
+        const base = Math.max(0, heightAt(x, z) - 2);
+        for (let y = 0; y < base; y++) {
+          const i = indexFrom(x, y, z);
+          dummy.position.set((x - WORLD_SIZE/2) * BLOCK, y * BLOCK, (z - WORLD_SIZE/2) * BLOCK);
+          dummy.updateMatrix();
+          stone.setMatrixAt(i, dummy.matrix);
+          stoneInstances++;
+        }
+      }
+    }
+    stone.instanceMatrix.needsUpdate = true;
+    scene.add(stone);
+
+    // Ground (invisible physics floor)
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(1000, 1000), new THREE.MeshStandardMaterial({ visible: false }));
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    // ====== Block palette for building ======
+    const materials = [
+      new THREE.MeshStandardMaterial({ color: 0x7ec8e3, roughness: 0.8 }), // cyan
+      new THREE.MeshStandardMaterial({ color: 0xf7c873, roughness: 0.8 }), // sand
+      new THREE.MeshStandardMaterial({ color: 0xc074d1, roughness: 0.8 }), // purple
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 }), // white
+    ];
+    let activeMatIndex = 0;
+
+    const placedCapacity = 5000;
+    const placed = new THREE.InstancedMesh(boxGeo, materials[0], placedCapacity);
+    placed.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    placed.count = 0; // how many are visible
+    scene.add(placed);
+
+    const placedIndexByKey = new Map(); // key -> instance index
+    const keyOf = (x,y,z) => `${x}|${y}|${z}`;
+
+    function setPlacedMaterialByIndex(matIndex) {
+      placed.material = materials[matIndex];
+      updateHotbarActive(matIndex);
+    }
+
+    // ====== Input ======
+    const keys = new Set();
+    let sprint = false;
+    document.addEventListener('keydown', (e) => {
+      keys.add(e.code);
+      if (/Digit[1-4]/.test(e.code)) {
+        activeMatIndex = parseInt(e.code.replace('Digit',''),10) - 1;
+        setPlacedMaterialByIndex(activeMatIndex);
+      }
+      if (e.code === 'ShiftLeft') sprint = true;
+      if (e.code === 'KeyR') resetPlayer();
+    });
+    document.addEventListener('keyup', (e) => {
+      keys.delete(e.code);
+      if (e.code === 'ShiftLeft') sprint = false;
+    });
+
+    // Prevent context menu so right‑click works for mining
+    window.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    // ====== Player physics (very simple) ======
+    const velocity = new THREE.Vector3();
+    const direction = new THREE.Vector3();
+    const up = new THREE.Vector3(0,1,0);
+
+    const SPEED = 6; // m/s
+    const JUMP = 7.5;
+    const GRAV = 20; // m/s^2
+
+    let canJump = false;
+
+    function resetPlayer() {
+      controls.getObject().position.set(0, 12, 0);
+      velocity.set(0,0,0);
+    }
+
+    controls.addEventListener('lock', () => { document.getElementById('overlay').classList.add('hidden'); });
+    controls.addEventListener('unlock', () => { document.getElementById('overlay').classList.remove('hidden'); });
+
+    document.getElementById('startBtn').addEventListener('click', () => {
+      controls.lock();
+    });
+
+    scene.add(controls.getObject());
+    resetPlayer();
+
+    // ====== Raycasting for block interactions ======
+    const raycaster = new THREE.Raycaster();
+
+    function gridSnap(v) { return Math.round(v / BLOCK); }
+
+    function placeBlock(intersection) {
+      const p = intersection.point.clone();
+      const n = intersection.face ? intersection.face.normal.clone() : new THREE.Vector3(0,1,0);
+      // position to adjacent block grid
+      p.addScaledVector(n, 0.5 * BLOCK);
+      const gx = gridSnap(p.x + WORLD_SIZE/2 * BLOCK);
+      const gy = Math.max(0, gridSnap(p.y));
+      const gz = gridSnap(p.z + WORLD_SIZE/2 * BLOCK);
+      cons
